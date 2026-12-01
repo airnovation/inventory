@@ -788,7 +788,23 @@
       row.innerHTML = `
         <td class="pb-3 pr-3"><input class="request-material field" required placeholder="Cable Tray"></td>
         <td class="pb-3 pr-3"><input class="request-quantity field" required type="number" min="1" placeholder="10"></td>
-        <td class="pb-3 pr-3"><input class="request-unit field" required placeholder="pcs"></td>
+        <td class="pb-3 pr-3"><select class="request-unit field" required aria-label="Unit">
+            <option value="" selected disabled>Please select unit</option>
+            <option value="pcs">pcs</option>
+            <option value="set">set</option>
+            <option value="roll">roll</option>
+            <option value="box">box</option>
+            <option value="pack">pack</option>
+            <option value="pair">pair</option>
+            <option value="bag">bag</option>
+            <option value="sheet">sheet</option>
+            <option value="length">length</option>
+            <option value="m">m</option>
+            <option value="m²">m²</option>
+            <option value="m³">m³</option>
+            <option value="kg">kg</option>
+            <option value="L">L</option>
+          </select></td>
         <td class="pb-3 pr-3"><input class="request-remark field" placeholder="300 mm"></td>
         <td class="pb-3"><button class="remove-request-item btn btn-red px-3 py-2" type="button">Remove</button></td>`;
       row.querySelector(".remove-request-item").addEventListener("click", () => {
