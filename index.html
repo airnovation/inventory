@@ -74,7 +74,7 @@
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
     import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-    import { getFirestore, collection, addDoc, query, onSnapshot, serverTimestamp, doc, writeBatch } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+    import { getFirestore, collection, addDoc, query, onSnapshot, serverTimestamp, doc, writeBatch, runTransaction, deleteField } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
     const firebaseConfig = {
       apiKey: "AIzaSyBZ0-KPzLs13U7uG0KIqiYbKdbOBqVT7cQ",
@@ -561,6 +561,7 @@
           ${req.arrivalDate ? `<p class="mt-2 font-bold text-emerald-600">ETA: ${req.arrivalDate}</p>` : ""}
         </div>
         ${renderRecordImages(req, "Request")}
+        ${renderEmilSignature(req)}
         ${adminControls ? adminButtons(req) : ""}
         ${adminControls && isOwner ? requestEditPanel(req) : ""}`;
       el.querySelector("h3").textContent = requestItems.length === 1 ? requestItems[0].materialName : `${requestItems.length} requested items`;
@@ -572,6 +573,70 @@
       detail.querySelectorAll("p")[1].textContent = `Date Needed: ${req.dateNeeded || "N/A"}`;
       bindCardActions(el);
       return el;
+    }
+
+    // This is a separate, optional review; never change procurement status here.
+    function hasEmilSignature(req) {
+      return typeof req.emilSignature?.uid === "string" && req.emilSignature.uid.length > 0 &&
+        typeof req.emilSignature?.signedAt?.toDate === "function";
+    }
+
+    function renderEmilSignature(req) {
+      const signed = hasEmilSignature(req);
+      return `<div class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border ${signed ? "border-emerald-200 bg-emerald-50" : "border-slate-200 bg-slate-50"} p-3" aria-label="Emil review">
+        <div><span class="badge ${signed ? "bg-emerald-100 text-emerald-700" : "bg-slate-200 text-slate-600"}">${signed ? "✓ Signed by Emil" : "Not Signed"}</span>
+        ${signed ? `<p class="mt-1 text-xs font-semibold text-emerald-700">${escapeHtml(formatTime(req.emilSignature.signedAt))}</p>` : `<p class="mt-1 text-xs text-slate-500">Emil review is optional.</p>`}</div>
+        ${isOwner && !signed ? `<button class="sign-request btn btn-green px-3 py-2" data-id="${escapeAttr(req.id)}" type="button">Sign &amp; Verify</button>` : ""}
+      </div>`;
+    }
+
+    function stableReviewValue(value) {
+      if (Array.isArray(value)) return value.map(stableReviewValue);
+      if (value && typeof value === "object") return Object.fromEntries(
+        Object.keys(value).sort().map(key => [key, stableReviewValue(value[key])])
+      );
+      return value;
+    }
+
+    function requestReviewContents(req) {
+      return JSON.stringify([
+        "personInCharge", "purpose", "dateNeeded", "deliveryAddress",
+        "materialName", "quantity", "unit", "remark", "items",
+        "imageDataURL", "imageDataURLs"
+      ].map(key => [key, stableReviewValue(req[key])]));
+    }
+
+    async function signMaterialRequest(event) {
+      const button = event.currentTarget;
+      const user = auth.currentUser;
+      if (!isOwner || (user?.email || "").toLowerCase() !== OWNER_EMAIL) return;
+      const record = materialRequests.find(item => item.id === button.dataset.id);
+      if (!record || hasEmilSignature(record)) return;
+      setLoading(button, true);
+      try {
+        const ref = doc(db, `${DATA_ROOT}/material_requests`, record.id);
+        await runTransaction(db, async transaction => {
+          const latest = await transaction.get(ref);
+          if (!latest.exists()) throw new Error("This request no longer exists.");
+          const data = latest.data();
+          if (requestReviewContents(data) !== requestReviewContents(record)) {
+            throw new Error("Request changed. Please review it again before signing.");
+          }
+          if (hasEmilSignature(data)) return;
+          transaction.update(ref, {emilSignature: {uid: user.uid, signedAt: serverTimestamp()}});
+          transaction.set(doc(collection(db, AUDIT_PATH)), {
+            recordId: record.id,
+            recordName: data.materialName || getRequestItems(data)[0]?.materialName || "Material request",
+            recordType: "material_request", action: "signature", summary: "Signed by Emil",
+            actorName: "Emil", actorEmail: OWNER_EMAIL, timestamp: serverTimestamp()
+          });
+        });
+        showNotice("Material request signed.");
+      } catch (err) {
+        showNotice("Signature failed: " + formatFirebaseError(err));
+      } finally {
+        setLoading(button, false);
+      }
     }
 
     function requestItemRow(item) {
@@ -691,6 +756,7 @@
     function bindCardActions(el) {
       el.querySelectorAll(".thumb").forEach(img => img.addEventListener("click", () => openLightbox(img.src)));
       el.querySelector(".delete")?.addEventListener("click", deleteItem);
+      el.querySelector(".sign-request")?.addEventListener("click", signMaterialRequest);
       el.querySelectorAll(".save-request-admin").forEach(button => {
         button.addEventListener("click", saveRequestAdminUpdate);
       });
@@ -981,6 +1047,8 @@
               unit: requestItem.unit || "",
               remark: requestItem.remark || "",
               status: getStatusLabel(item.status),
+              emilSignature: hasEmilSignature(item) ? "Signed by Emil" : "Not Signed",
+              emilSignedAt: hasEmilSignature(item) ? formatTime(item.emilSignature.signedAt) : "",
               adminRemark: item.adminRemark || "",
               handledBy: adminDisplayName(item.statusUpdatedBy || "")
             });
@@ -1094,6 +1162,8 @@
         ["unit", "Unit"],
         ["remark", "Remark"],
         ["status", "Status"],
+        ["emilSignature", "Emil Review"],
+        ["emilSignedAt", "Signed At"],
         ["adminRemark", "Admin Remark"],
         ["handledBy", "Last Handled By"]
       ];
@@ -1487,16 +1557,15 @@
       setLoading(button, true);
       try {
         const summary = "Material request edited";
-        const batch = writeBatch(db);
-        batch.update(doc(db, `${DATA_ROOT}/material_requests`, id), {
-          personInCharge,
-          purpose,
-          dateNeeded,
-          deliveryAddress,
+        const changed = {personInCharge, purpose, dateNeeded, deliveryAddress,
           materialName: items[0].materialName,
           quantity: items.reduce((sum, item) => sum + item.quantity, 0),
-          unit: items[0].unit,
-          items,
+          unit: items[0].unit, items};
+        const changedContent = requestReviewContents({...record, ...changed}) !== requestReviewContents(record);
+        const batch = writeBatch(db);
+        batch.update(doc(db, `${DATA_ROOT}/material_requests`, id), {
+          ...changed,
+          ...(changedContent ? {emilSignature: deleteField()} : {}),
           lastAdminAction: summary,
           lastAdminActorEmail: email,
           lastAdminActorName: adminDisplayName(email),

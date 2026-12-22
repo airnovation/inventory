@@ -1,4 +1,4 @@
-const CACHE_NAME = "airnovation-inventory-v14";
+const CACHE_NAME = "airnovation-inventory-v15";
 const APP_ASSETS = [
   "./",
   "./index.html",
